@@ -1,126 +1,64 @@
-// CTF Platform — Axios API Client
-import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+"use client";
+/**
+ * Talks to the API. The access token lives in memory only. When it runs out, one
+ * refresh is made with the cookie that scripts cannot read, and the request is repeated.
+ */
+let token: string | null = null;
+let refreshing: Promise<boolean> | null = null;
+let onSignedOut: () => void = () => {};
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
-
-export const api: AxiosInstance = axios.create({
-  baseURL: API_BASE,
-  timeout: 90000, // 90s to accommodate Render free-tier cold starts
-  withCredentials: true, // Send cookies (refresh token)
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-// ── Token Storage ──────────────────────────────────────────────────────────
-const ACCESS_TOKEN_KEY = 'ctf_access_token';
-
-export function getAccessToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem(ACCESS_TOKEN_KEY);
-}
-
-export function setAccessToken(token: string): void {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem(ACCESS_TOKEN_KEY, token);
-}
-
-export function clearAccessToken(): void {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(ACCESS_TOKEN_KEY);
-}
-
-// ── Request Interceptor: Attach Bearer Token ───────────────────────────────
-api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getAccessToken();
-  if (token && config.headers) {
-    config.headers.Authorization = `Bearer ${token}`;
+export class ApiError extends Error {
+  constructor(message: string, public status: number, public needsCode = false) {
+    super(message);
   }
-  return config;
-});
-
-// ── Response Interceptor: Auto-Refresh on 401 ─────────────────────────────
-let isRefreshing = false;
-let pendingRequests: ((token: string) => void)[] = [];
-
-api.interceptors.response.use(
-  (response) => response,
-  async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
-
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
-
-      if (isRefreshing) {
-        // Queue the request until refresh completes
-        return new Promise((resolve) => {
-          pendingRequests.push((token) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            resolve(api(originalRequest));
-          });
-        });
-      }
-
-      isRefreshing = true;
-      try {
-        const { data } = await api.post('/auth/refresh');
-        const newToken = data.access_token;
-        setAccessToken(newToken);
-
-        // Replay queued requests
-        pendingRequests.forEach((cb) => cb(newToken));
-        pendingRequests = [];
-
-        originalRequest.headers.Authorization = `Bearer ${newToken}`;
-        return api(originalRequest);
-      } catch {
-        clearAccessToken();
-        pendingRequests = [];
-        if (typeof window !== 'undefined') {
-          window.location.href = '/login';
-        }
-        return Promise.reject(error);
-      } finally {
-        isRefreshing = false;
-      }
-    }
-
-    return Promise.reject(error);
-  }
-);
-
-// ── Error Helper ───────────────────────────────────────────────────────────
-export function getErrorMessage(error: unknown): string {
-  if (axios.isAxiosError(error)) {
-    const detail = error.response?.data?.detail;
-    if (typeof detail === 'string') return detail;
-    if (Array.isArray(detail) && detail.length > 0) {
-      return detail
-        .map((d: { msg?: string; loc?: string[] }) => {
-          const msg = d.msg || 'Invalid field';
-          return msg.replace(/^Value error,\s*/i, '');
-        })
-        .join(', ');
-    }
-    if (error.response?.data?.message) return error.response.data.message;
-    if (error.message) return error.message;
-  }
-  return 'An unexpected error occurred';
 }
 
-export function formatDate(dateStr: string | null | undefined): string {
-  if (!dateStr) return '—';
+export const setToken = (value: string | null) => { token = value; };
+export const whenSignedOut = (fn: () => void) => { onSignedOut = fn; };
+const hasCookie = () => document.cookie.split("; ").some((c) => c.startsWith("signed_in="));
+
+export function refresh(): Promise<boolean> {
+  if (!hasCookie()) return Promise.resolve(false);
+  refreshing ??= fetch("/api/v1/auth/refresh", { method: "POST" })
+    .then(async (r) => {
+      if (r.ok) token = (await r.json()).access_token;
+      else if (r.status === 401) token = null;
+      else throw new ApiError("The server did not answer. Try again in a moment", r.status);
+      return r.ok;
+    })
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+type Options = { method?: string; body?: unknown; form?: FormData };
+
+export async function api<T = void>(path: string, { method, body, form }: Options = {}): Promise<T> {
+  const send = () => fetch(`/api/v1${path}`, {
+    method: method ?? (body !== undefined || form ? "POST" : "GET"),
+    headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { "Content-Type": "application/json" }) },
+    body: form ?? (body !== undefined ? JSON.stringify(body) : undefined),
+  });
+  let reply: Response;
   try {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return dateStr;
+    if (!token && !path.startsWith("/auth/")) await refresh();
+    const used = token;
+    reply = await send();
+    if (reply.status === 401 && used && !path.startsWith("/auth/login")) {
+      if ((token && token !== used) || (await refresh())) reply = await send();
+      else onSignedOut();
+    }
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError("Could not reach the server. Check your connection and try again", 0);
   }
+  if (reply.status === 204) return undefined as T;
+  const data = await reply.json().catch(() => null);
+  if (!reply.ok) {
+    const message = typeof data?.detail === "string" ? data.detail : reply.status >= 500
+      ? "The server is not answering. It may be starting up, so try again in a minute" : "That did not work. Try again";
+    throw new ApiError(message, reply.status, reply.headers.get("X-2FA-Required") === "true");
+  }
+  return data as T;
 }
 
-export default api;
+export const messageOf = (e: unknown) => (e instanceof Error ? e.message : "That did not work. Try again");

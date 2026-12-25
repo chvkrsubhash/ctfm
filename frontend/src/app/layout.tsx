@@ -1,37 +1,28 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
+import { Shell } from "@/components/shell";
+import { SessionProvider } from "@/lib/session";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: {
-    default: "CTF Platform — Compete. Hack. Conquer.",
-    template: "%s | CTF Platform",
-  },
-  description: "The premier CTF event management platform. Register for competitions, form teams, solve challenges across Web, Crypto, Pwn, Forensics and more.",
-  keywords: ["CTF", "Capture The Flag", "cybersecurity", "hacking", "competition", "infosec"],
-  openGraph: {
-    type: "website",
-    siteName: "CTF Platform",
-    title: "CTF Platform — Compete. Hack. Conquer.",
-    description: "The premier CTF event management platform.",
-  },
-};
+const text = localFont({ src: "../fonts/archivo.woff2", variable: "--font-text", weight: "100 900", display: "swap", declarations: [{ prop: "font-stretch", value: "62% 125%" }] });
+const mono = localFont({ src: "../fonts/mono.woff2", variable: "--font-mono", weight: "300 700", display: "swap", preload: false });
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export const metadata: Metadata = {
+  title: "Capture the Flag",
+  description: "Join a capture the flag event: solve security puzzles with your team, hand in the flags and climb the scoreboard.",
+};
+export const viewport: Viewport = { themeColor: [{ media: "(prefers-color-scheme: light)", color: "#ffffff" }, { media: "(prefers-color-scheme: dark)", color: "#0c1420" }] };
+
+// Before the first paint, so the page never flashes in the other theme
+const theme = `try{var t=localStorage.getItem("theme")}catch(e){}document.documentElement.dataset.theme=t==="dark"||t==="light"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"`;
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning data-scroll-behavior="smooth">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body>{children}</body>
+    <html lang="en" className={`${text.variable} ${mono.variable}`} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: theme }} /></head>
+      <body>
+        <SessionProvider><Shell>{children}</Shell></SessionProvider>
+      </body>
     </html>
   );
 }

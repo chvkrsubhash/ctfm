@@ -1,1 +1,0 @@
-"""CTF Platform — WebSocket package."""

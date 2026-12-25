@@ -1,27 +1,14 @@
-FROM python:3.11-slim
-
-# Security: don't run as root
-RUN addgroup --system ctf && adduser --system --group ctf
+FROM python:3.12-slim
 
 WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application code
 COPY . .
 
-# Create storage directory
-RUN mkdir -p storage_files && chown ctf:ctf storage_files
-
+# Not as root
+RUN adduser --system --group ctf && mkdir -p storage_files && chown ctf:ctf storage_files
 USER ctf
 
 EXPOSE 8000
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# Render and similar hosts choose the port. One process is right for small servers.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-1}"]

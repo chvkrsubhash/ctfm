@@ -17,11 +17,6 @@ class ChallengeStatus(str, enum.Enum):
     ARCHIVED = "archived"
 
 
-class ChallengeVisibility(str, enum.Enum):
-    PUBLIC = "public"
-    HIDDEN = "hidden"
-
-
 class Difficulty(str, enum.Enum):
     BEGINNER = "beginner"
     EASY = "easy"
@@ -88,7 +83,6 @@ class ChallengeFlag(Document):
     flag_type: FlagType = FlagType.STATIC
     flag_value: str  # Hash of flag
     is_case_sensitive: bool = True
-    is_regex: bool = False
 
     class Settings:
         name = "challenge_flags"
@@ -107,6 +101,8 @@ class ChallengeHint(Document):
 
 class HintUnlock(Document):
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
+    event_id: uuid.UUID
+    challenge_id: uuid.UUID
     hint_id: uuid.UUID
     team_id: uuid.UUID
     user_id: uuid.UUID

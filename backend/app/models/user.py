@@ -1,5 +1,5 @@
 """
-CTF Platform — Beanie Models: User, Role, Session, Tokens, API Keys
+CTF Platform — Beanie Models: User, Session, Tokens
 """
 import uuid
 from datetime import datetime, timezone
@@ -9,17 +9,7 @@ from beanie import Document, Indexed
 from pydantic import Field
 
 
-class Role(Document):
-    name: Indexed(str, unique=True)
-    description: Optional[str] = None
-    permissions: List[str] = []
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-    class Settings:
-        name = "roles"
-
-    def __repr__(self) -> str:
-        return f"<Role {self.name}>"
+ROLES = ("super_admin", "event_admin", "challenge_author", "moderator", "participant")
 
 
 class User(Document):
@@ -41,6 +31,11 @@ class User(Document):
     totp_secret: Optional[str] = None
     totp_enabled: bool = False
     backup_codes: Optional[List[str]] = None
+    pending_totp_secret: Optional[str] = None   # until the first code is confirmed
+    last_totp_step: int = 0                     # a code works only once
+
+    # Goes up when the password changes, which ends every sign-in made before
+    token_version: int = 0
 
     # Roles assigned to user
     roles: List[str] = ["participant"]
@@ -72,6 +67,7 @@ class UserSession(Document):
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
     is_revoked: bool = False
+    rotated_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime
 
@@ -101,19 +97,3 @@ class EmailVerificationToken(Document):
 
     class Settings:
         name = "email_verification_tokens"
-
-
-class ApiKey(Document):
-    id: uuid.UUID = Field(default_factory=uuid.uuid4)
-    user_id: uuid.UUID
-    name: str
-    key_hash: Indexed(str, unique=True)
-    key_prefix: str
-    scopes: Optional[List[str]] = None
-    last_used_at: Optional[datetime] = None
-    expires_at: Optional[datetime] = None
-    is_active: bool = True
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-    class Settings:
-        name = "api_keys"

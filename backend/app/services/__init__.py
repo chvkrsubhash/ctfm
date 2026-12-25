@@ -1,1 +1,0 @@
-"""CTF Platform — Services package."""

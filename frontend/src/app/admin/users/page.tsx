@@ -1,185 +1,39 @@
-'use client';
+"use client";
+import { useState } from "react";
+import { Check, Confirm, Dialog, Load, Message, Pager, values } from "@/components/ui";
+import { api } from "@/lib/api";
+import { useAction, useApi, useTitle } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
+import { onDay, word } from "@/lib/text";
+import type { Page } from "@/lib/types";
 
-import { useEffect, useState, useCallback } from 'react';
-import Link from 'next/link';
-import { adminService } from '@/services/api.service';
-import { formatDate, getErrorMessage } from '@/lib/api';
+type Account = { id: string; username: string; email: string; display_name: string | null; is_active: boolean; is_verified: boolean; totp_enabled: boolean; roles: string[]; created_at: string; last_login_at: string | null };
+const roles: [string, string][] = [["super_admin", "Can do everything, including this page"], ["event_admin", "Runs events, players, teams and news"], ["challenge_author", "Writes challenges and changes their own"], ["moderator", "Reads the submissions"]];
 
-interface AdminUser {
-  id: string;
-  username: string;
-  email: string;
-  display_name: string | null;
-  is_active: boolean;
-  is_verified: boolean;
-  roles: string[];
-  created_at: string | null;
-}
-
-export default function AdminUsersPage() {
-  const [users, setUsers] = useState<AdminUser[]>([]);
+export default function People() {
+  const { me } = useSession();
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [msg, setMsg] = useState('');
-
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await adminService.getUsers(page, search || undefined);
-      setUsers(res.items);
-      setTotalPages(res.pages || 1);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [page, search]);
-
-  useEffect(() => {
-    loadUsers();
-  }, [loadUsers]);
-
-  const handleToggleStatus = async (user: AdminUser) => {
-    const nextStatus = !user.is_active;
-    const actionName = nextStatus ? 'activate' : 'deactivate';
-    if (!confirm(`Are you sure you want to ${actionName} user "${user.username}"?`)) return;
-
-    try {
-      await adminService.toggleUserStatus(user.id, nextStatus);
-      setMsg(`User "${user.username}" status updated!`);
-      setUsers((prev) => prev.map((u) => u.id === user.id ? { ...u, is_active: nextStatus } : u));
-    } catch (err) {
-      setError(getErrorMessage(err));
-    }
-  };
-
-  return (
-    <div style={{ maxWidth: '1280px', margin: '0 auto', padding: 'var(--space-8)' }}>
-      <div className="page-header">
-        <div>
-          <div style={{ marginBottom: 'var(--space-2)' }}>
-            <Link href="/admin" style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem' }}>
-              ← Admin Command Center
-            </Link>
-          </div>
-          <h1 className="page-header__title">User Accounts</h1>
-          <p className="page-header__subtitle">Review registered users, manage roles, and enforce moderation</p>
-        </div>
-      </div>
-
-      {error && <div className="alert alert--error" style={{ marginBottom: 'var(--space-4)' }}>{error}</div>}
-      {msg && (
-        <div className="alert alert--success" style={{ marginBottom: 'var(--space-4)', display: 'flex', justifyContent: 'space-between' }}>
-          <span>{msg}</span>
-          <button onClick={() => setMsg('')} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>&times;</button>
-        </div>
-      )}
-
-      {/* Search Bar */}
-      <div className="card" style={{ marginBottom: 'var(--space-6)', padding: 'var(--space-4)' }}>
-        <input
-          type="text"
-          className="form-control"
-          placeholder="Search by username or email..."
-          value={search}
-          onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-        />
-      </div>
-
-      {loading ? (
-        <div className="loading-screen">
-          <div className="spinner" />
-          <p className="text-muted">Loading user accounts...</p>
-        </div>
-      ) : users.length === 0 ? (
-        <div className="empty-state card">
-          <div className="empty-state__title">No users found</div>
-          <p>Try refining your search query.</p>
-        </div>
-      ) : (
-        <div className="card" style={{ overflowX: 'auto', padding: 0 }}>
-          <table className="leaderboard-table">
-            <thead>
-              <tr>
-                <th>User</th>
-                <th>Email</th>
-                <th>Roles</th>
-                <th>Status</th>
-                <th>Joined</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td>
-                    <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                      {u.display_name || u.username}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-                      @{u.username}
-                    </div>
-                  </td>
-                  <td>
-                    <span style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>{u.email}</span>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                      {u.roles.map((r) => (
-                        <span key={r} className="badge badge--blue" style={{ fontSize: '0.6875rem' }}>
-                          {r.replace('_', ' ')}
-                        </span>
-                      ))}
-                    </div>
-                  </td>
-                  <td>
-                    <span className={`badge ${u.is_active ? 'badge--green' : 'badge--red'}`} style={{ fontSize: '0.75rem' }}>
-                      {u.is_active ? 'ACTIVE' : 'SUSPENDED'}
-                    </span>
-                  </td>
-                  <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>
-                    {formatDate(u.created_at)}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <button
-                      className={`btn ${u.is_active ? 'btn--danger' : 'btn--secondary'} btn--sm`}
-                      onClick={() => handleToggleStatus(u)}
-                    >
-                      {u.is_active ? 'Suspend' : 'Activate'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          {totalPages > 1 && (
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 'var(--space-2)', padding: 'var(--space-4)' }}>
-              <button
-                className="btn btn--secondary btn--sm"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                Previous
-              </button>
-              <span style={{ display: 'flex', alignItems: 'center', padding: '0 var(--space-3)', fontSize: '0.875rem' }}>
-                Page {page} of {totalPages}
-              </span>
-              <button
-                className="btn btn--secondary btn--sm"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const list = useApi<Page<Account>>(`/admin/users?page=${page}&search=${encodeURIComponent(search)}`);
+  const { busy, error, setError, run } = useAction();
+  useTitle("People");
+  const save = (id: string, body: object) => run(async () => { await api(`/admin/users/${id}`, { method: "PATCH", body }); await list.reload(); setOpen(null); });
+  const u = list.data?.items.find((x) => x.id === open);
+  return <>
+    <h1>People</h1>
+    <form className="answer" role="search" onSubmit={(e) => { e.preventDefault(); setSearch(values(e.currentTarget).q); setPage(1); }}><input name="q" type="search" aria-label="Find by username or email" placeholder="Username or email" style={{ fontFamily: "inherit", maxWidth: "24rem" }} /><button className="btn plain">Find</button></form>
+    <Load from={list}>{(d) => d.items.length === 0 ? <p>Nobody matches.</p> : <div className="stack">
+      <div className="scroll"><table><thead><tr><th>Account</th><th>Roles</th><th className="hide-small">Joined</th><th className="hide-small">Last sign-in</th><th><span className="vh">Change</span></th></tr></thead><tbody>
+        {d.items.map((a) => <tr key={a.id}><td className="break"><strong>{a.username}</strong><span className="soft small" style={{ display: "block" }}>{a.email}{!a.is_verified && " (not confirmed)"}</span></td><td>{!a.is_active && <span className="tag bad">Suspended</span>} {a.roles.filter((r) => r !== "participant").map(word).join(", ") || (a.is_active && "Player")}</td><td className="hide-small soft">{onDay(a.created_at)}</td><td className="hide-small soft">{a.last_login_at ? onDay(a.last_login_at) : "Never"}</td>
+          <td className="r"><button className="btn plain tight" aria-label={`Change ${a.username}`} onClick={() => { setError(""); setOpen(a.id); }}>Change</button></td></tr>)}
+      </tbody></table></div><Pager page={d.page} pages={d.pages} go={setPage} /></div>}</Load>
+    {u && <Dialog title={u.username} onClose={() => setOpen(null)}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); const f = values(e.currentTarget); save(u.id, { roles: roles.map(([r]) => r).filter((r) => f[r]) }); }}>
+        {roles.map(([r, note]) => <Check key={r} name={r} label={word(r)} note={note} defaultChecked={u.roles.includes(r)} />)}
+        <Message kind="bad">{error}</Message>
+        <div className="row apart"><button className="btn" disabled={busy}>Save the roles</button>
+          {u.id !== me!.id && (u.is_active ? <Confirm className="btn danger" busy={busy} question={`Suspend ${u.username}? They are signed out at once.`} yes="Suspend" onYes={() => save(u.id, { is_active: false })}>Suspend</Confirm> : <button type="button" className="btn plain" disabled={busy} onClick={() => save(u.id, { is_active: true })}>Let back in</button>)}</div>
+      </form></Dialog>}
+  </>;
 }

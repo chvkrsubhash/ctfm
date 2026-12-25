@@ -1,188 +1,74 @@
-"""
-CTF Platform — Email Service (Resend)
-Abstraction layer for all transactional emails.
-"""
+"""Emails, sent through Resend."""
+import html
 import logging
-from pathlib import Path
-from string import Template
-from typing import Optional
 
-import resend
+import httpx
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Initialize Resend client
-if settings.RESEND_API_KEY:
-    resend.api_key = settings.RESEND_API_KEY
-
-TEMPLATES_DIR = Path(__file__).parent / "templates"
+_PAGE = """<!doctype html><html lang="en"><body style="margin:0;background:#f3f5f6;padding:32px 16px;font:16px/1.6 Arial,sans-serif;color:#101820">
+<table role="presentation" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #d9dee2"><tr><td style="height:6px;background:#ffc800"></td></tr>
+<tr><td style="padding:32px"><p style="margin:0 0 24px;font-weight:bold">{app}</p><h1 style="margin:0 0 16px;font-size:24px;line-height:1.25">{title}</h1>{body}{button}</td></tr></table></body></html>"""
 
 
-def _load_template(name: str) -> str:
-    """Load an HTML email template from the templates directory."""
-    path = TEMPLATES_DIR / f"{name}.html"
-    if not path.exists():
-        raise FileNotFoundError(f"Email template not found: {name}")
-    return path.read_text(encoding="utf-8")
-
-
-def _render(template_name: str, **kwargs: str) -> str:
-    """Render an HTML template with the given context variables."""
-    html = _load_template(template_name)
-    # Use safe_substitute to ignore missing placeholders
-    return Template(html).safe_substitute(**kwargs)
-
-
-async def _send(*, to: str, subject: str, html: str) -> bool:
-    """Send an email via Resend. Returns True on success."""
-    if not settings.RESEND_API_KEY:
-        logger.warning(f"[Email SKIP — no API key] To: {to} | Subject: {subject}")
+async def send(to: str, subject: str, title: str, lines: list[str], button: tuple[str, str] | None = None) -> bool:
+    """Every value is escaped here, so a player's name can never add a link or a picture to an email."""
+    if not settings.email_enabled:
+        logger.warning("No RESEND_API_KEY, so this email was not sent: %s", subject)
         return False
+    body = "".join(f'<p style="margin:0 0 14px">{html.escape(line)}</p>' for line in lines)
+    link = ""
+    if button:
+        text, url = html.escape(button[0]), html.escape(button[1], quote=True)
+        link = (f'<p style="margin:24px 0"><a href="{url}" style="background:#101820;color:#ffffff;padding:13px 22px;'
+                f'text-decoration:none;font-weight:bold;display:inline-block">{text}</a></p>'
+                f'<p style="margin:0;font-size:13px;color:#56616b;word-break:break-all">{url}</p>')
+    page = _PAGE.format(app=html.escape(settings.APP_NAME), title=html.escape(title), body=body, button=link)
     try:
-        resend.Emails.send({
-            "from": f"{settings.RESEND_FROM_NAME} <{settings.RESEND_FROM_EMAIL}>",
-            "to": [to],
-            "subject": subject,
-            "html": html,
-        })
-        logger.info(f"Email sent: {subject} → {to}")
-        return True
-    except Exception as e:
-        logger.error(f"Email send failed: {e}")
+        async with httpx.AsyncClient(timeout=15) as client:
+            reply = await client.post(
+                "https://api.resend.com/emails", headers={"Authorization": f"Bearer {settings.RESEND_API_KEY}"},
+                json={"from": f"{settings.APP_NAME} <{settings.RESEND_FROM_EMAIL}>", "to": [to],
+                      "subject": " ".join(subject.split()), "html": page})
+        if reply.status_code >= 400:
+            logger.error("Resend refused an email (%s): %s", reply.status_code, reply.text[:300])
+        return reply.status_code < 400
+    except httpx.HTTPError as e:
+        logger.error("An email could not be sent: %s", type(e).__name__)
         return False
 
 
-class EmailService:
-    """
-    High-level email service. All email types are defined as methods here.
-    """
+def page(path: str) -> str:
+    return settings.FRONTEND_URL.rstrip("/") + path
 
-    @staticmethod
-    async def send_verification_email(*, to: str, username: str, verification_url: str) -> bool:
-        html = _render(
-            "verify_email",
-            username=username,
-            verification_url=verification_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"Verify your {settings.APP_NAME} account", html=html)
 
-    @staticmethod
-    async def send_welcome_email(*, to: str, username: str) -> bool:
-        html = _render(
-            "welcome",
-            username=username,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"Welcome to {settings.APP_NAME}!", html=html)
+async def verification(to: str, name: str, token: str) -> bool:
+    return await send(to, f"Confirm your email for {settings.APP_NAME}", "Confirm your email",
+                      [f"Hi {name},", "Press the button to confirm this is your address. The link works for 24 hours."],
+                      ("Confirm email", page(f"/verify-email?token={token}")))
 
-    @staticmethod
-    async def send_password_reset_email(*, to: str, username: str, reset_url: str) -> bool:
-        html = _render(
-            "password_reset",
-            username=username,
-            reset_url=reset_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"Reset your {settings.APP_NAME} password", html=html)
 
-    @staticmethod
-    async def send_event_registration_email(
-        *, to: str, username: str, event_name: str, event_url: str
-    ) -> bool:
-        html = _render(
-            "event_registration",
-            username=username,
-            event_name=event_name,
-            event_url=event_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"Registered for {event_name}!", html=html)
+async def password_reset(to: str, name: str, token: str) -> bool:
+    return await send(to, "Choose a new password", "Choose a new password",
+                      [f"Hi {name},", "The link works once, for one hour. If you did not ask for it, ignore this email."],
+                      ("Choose a password", page(f"/reset-password?token={token}")))
 
-    @staticmethod
-    async def send_team_invitation_email(
-        *, to: str, invitee_name: str, inviter_name: str, team_name: str,
-        event_name: str, invitation_url: str
-    ) -> bool:
-        html = _render(
-            "team_invitation",
-            invitee_name=invitee_name,
-            inviter_name=inviter_name,
-            team_name=team_name,
-            event_name=event_name,
-            invitation_url=invitation_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"You've been invited to join {team_name}", html=html)
 
-    @staticmethod
-    async def send_event_starting_email(
-        *, to: str, username: str, event_name: str, event_url: str, start_time: str
-    ) -> bool:
-        html = _render(
-            "event_starting",
-            username=username,
-            event_name=event_name,
-            event_url=event_url,
-            start_time=start_time,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"🚀 {event_name} starts soon!", html=html)
+async def registered(to: str, name: str, event: str, slug: str, pending: bool) -> bool:
+    line = "An organiser will look at your request soon." if pending else "Next, make a team or join one."
+    return await send(to, f"{event}: {'request received' if pending else 'you are in'}", event, [f"Hi {name},", line],
+                      ("Open the event", page(f"/events/{slug}")))
 
-    @staticmethod
-    async def send_event_ending_email(
-        *, to: str, username: str, event_name: str, event_url: str, end_time: str
-    ) -> bool:
-        html = _render(
-            "event_ending",
-            username=username,
-            event_name=event_name,
-            event_url=event_url,
-            end_time=end_time,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"⏰ {event_name} is ending soon!", html=html)
 
-    @staticmethod
-    async def send_announcement_email(
-        *, to: str, username: str, event_name: str, announcement_title: str,
-        announcement_content: str, event_url: str
-    ) -> bool:
-        html = _render(
-            "announcement",
-            username=username,
-            event_name=event_name,
-            announcement_title=announcement_title,
-            announcement_content=announcement_content,
-            event_url=event_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"📢 [{event_name}] {announcement_title}", html=html)
+async def team_invitation(to: str, name: str, inviter: str, team: str, event: str, token: str) -> bool:
+    return await send(to, f"Join {team} for {event}", f"{inviter} invited you to {team}",
+                      [f"Hi {name},", f"They want you on their team for {event}. The invitation lasts two days."],
+                      ("See the invitation", page(f"/teams/invite/{token}")))
 
-    @staticmethod
-    async def send_certificate_email(
-        *, to: str, username: str, event_name: str, rank: Optional[int],
-        score: int, certificate_url: str
-    ) -> bool:
-        rank_str = f"#{rank}" if rank else "Participant"
-        html = _render(
-            "certificate",
-            username=username,
-            event_name=event_name,
-            rank=rank_str,
-            score=str(score),
-            certificate_url=certificate_url,
-            app_name=settings.APP_NAME,
-            frontend_url=settings.FRONTEND_URL,
-        )
-        return await _send(to=to, subject=f"🏆 Your {event_name} certificate is ready!", html=html)
+
+async def certificate(to: str, name: str, event: str, rank: int, uid: str) -> bool:
+    return await send(to, f"Your certificate for {event}", "Your certificate is ready",
+                      [f"Hi {name},", f"Your team finished in place {rank}."],
+                      ("Open certificate", page(f"/certificates/{uid}")))

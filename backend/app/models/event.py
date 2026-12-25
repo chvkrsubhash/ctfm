@@ -1,5 +1,5 @@
 """
-CTF Platform — Beanie Models: Event, EventSetting, EventRegistration
+CTF Platform — Beanie Models: Event, EventRegistration
 """
 import enum
 import uuid
@@ -8,6 +8,8 @@ from typing import Optional
 
 from beanie import Document, Indexed
 from pydantic import Field
+
+from app.core.security import aware, utcnow
 
 
 class EventStatus(str, enum.Enum):
@@ -64,6 +66,7 @@ class Event(Document):
     visibility: EventVisibility = EventVisibility.PUBLIC
     scoring_type: ScoringType = ScoringType.STATIC
     leaderboard_status: LeaderboardStatus = LeaderboardStatus.LIVE
+    frozen_at: Optional[datetime] = None
 
     # Limits
     max_participants: Optional[int] = None
@@ -77,7 +80,7 @@ class Event(Document):
     # Dynamic scoring config
     dynamic_score_initial: int = 500
     dynamic_score_minimum: int = 100
-    dynamic_score_decay: float = 0.5
+    dynamic_score_decay: float = 0.1
 
     # Ownership
     created_by: Optional[uuid.UUID] = None
@@ -89,18 +92,33 @@ class Event(Document):
     class Settings:
         name = "events"
 
+    @property
+    def phase(self) -> EventStatus:
+        """The status right now. An event starts and ends by its dates, not only by hand."""
+        if self.status in (EventStatus.DRAFT, EventStatus.ENDED, EventStatus.ARCHIVED):
+            return self.status
+        now = utcnow()
+        start, end = aware(self.start_date), aware(self.end_date)
+        if end and now >= end:
+            return EventStatus.ENDED
+        if start and now >= start:
+            return EventStatus.LIVE
+        return self.status
+
+    @property
+    def registration_is_open(self) -> bool:
+        if self.phase not in (EventStatus.REGISTRATION_OPEN, EventStatus.UPCOMING, EventStatus.LIVE):
+            return False
+        now = utcnow()
+        opens, closes = aware(self.registration_start), aware(self.registration_end)
+        if opens and now < opens:
+            return False
+        if closes:
+            return now < closes
+        return self.phase == EventStatus.REGISTRATION_OPEN
+
     def __repr__(self) -> str:
         return f"<Event {self.slug} [{self.status}]>"
-
-
-class EventSetting(Document):
-    id: uuid.UUID = Field(default_factory=uuid.uuid4)
-    event_id: uuid.UUID
-    key: str
-    value: Optional[str] = None
-
-    class Settings:
-        name = "event_settings"
 
 
 class EventRegistration(Document):

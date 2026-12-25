@@ -7,54 +7,32 @@ services:
     plan: free
     region: oregon
     branch: master
+    healthCheckPath: /health
     envVars:
       - key: APP_ENV
         value: production
-      - key: DEBUG
-        value: false
-      - key: COOKIE_SECURE
-        value: true
-      - key: COOKIE_SAMESITE
-        value: none
+      - key: JWT_SECRET
+        generateValue: true
       - key: MONGODB_URL
         sync: false
       - key: MONGODB_DB_NAME
         value: ctf_platform
-      - key: SECRET_KEY
+      # The address of the website, for links in emails
+      - key: FRONTEND_URL
         sync: false
-      - key: JWT_SECRET
-        sync: false
-      - key: JWT_ALGORITHM
-        value: HS256
-      - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
-        value: 30
-      - key: JWT_REFRESH_TOKEN_EXPIRE_DAYS
-        value: 7
+      # Vercel and Render both stand in front of this server
+      - key: TRUSTED_PROXIES
+        value: 2
+      # Challenge files are kept in MongoDB unless you choose s3
+      - key: STORAGE_PROVIDER
+        value: database
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM_EMAIL
         value: onboarding@resend.dev
-      - key: RESEND_FROM_NAME
-        value: CTF Platform
-      - key: STORAGE_PROVIDER
-        value: s3
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
-      - key: AWS_REGION
-        value: us-east-2
-      - key: AWS_S3_BUCKET
-        sync: false
-      - key: RATE_LIMIT_ENABLED
-        value: true
-      - key: FRONTEND_URL
-        sync: false
-      - key: ALLOWED_ORIGINS
-        sync: false
       - key: SUPERADMIN_EMAIL
         sync: false
       - key: SUPERADMIN_USERNAME
-        sync: false
+        value: superadmin
       - key: SUPERADMIN_PASSWORD
         sync: false

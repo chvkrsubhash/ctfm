@@ -1,194 +1,133 @@
 """
-CTF Platform — Seed Data Script (MongoDB / Beanie)
-Creates roles, a superadmin, an event admin, a challenge author,
-a moderator, participants, a sample event, categories, and 10 challenges.
+Fills an empty development database with a sample event, so there is something to look at.
 
-Usage:
-    cd backend
-    python seed.py
+    python seed.py              an event that is open for registration
+    python seed.py --running    the same event, live, with teams and solves
+
+The accounts share one password, made up on each run and printed at the end
+(or give your own with --password). It refuses to run in production.
 """
+import argparse
 import asyncio
+import base64
+import random
+import secrets
 import sys
-import os
-from datetime import datetime, timezone, timedelta
-from slugify import slugify
+from datetime import timedelta
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
-
-sys.path.insert(0, os.path.dirname(__file__))
-
-from app.core.database import init_db, close_db
-from app.core.security import hash_password, hash_flag
+from app.core.config import settings
+from app.core.database import close_db, init_db
+from app.core.security import hash_flag, hash_password, utcnow
 from app.models import (
-    User, Role, Event, Category, Challenge, ChallengeFlag, ChallengeHint,
-    EventStatus, EventVisibility, ScoringType, ChallengeStatus, FlagType, Difficulty,
+    Announcement, Category, Challenge, ChallengeFlag, ChallengeHint, Event, EventRegistration, Solve, Submission, Team,
+    TeamMember, User,
 )
+from app.services import scoring
 
-ROLES = [
-    ("super_admin", "Full platform administrator"),
-    ("event_admin", "Can manage assigned events"),
-    ("challenge_author", "Can create and manage challenges"),
-    ("moderator", "Can review submissions and users"),
-    ("participant", "Standard competitor"),
+STAFF = [("superadmin", "super_admin"), ("eventadmin", "event_admin"), ("author", "challenge_author"), ("moderator", "moderator")]
+CATEGORIES = {"Web": "#1F6FEB", "Crypto": "#7A5AF0", "Forensics": "#0A8F6A", "OSINT": "#C77700", "Pwn": "#D3363B", "Reversing": "#C2417F"}
+
+
+def shift(text: str, by: int) -> str:
+    return "".join(chr((ord(c) - 97 + by) % 26 + 97) if c.islower() else c for c in text)
+
+
+# Every sample can be solved from its text alone.
+CHALLENGES = [
+    ("Not encryption", "Crypto", 50, "beginner", "flag{base64_is_not_encryption}",
+     f"Someone was sure this was safe to post:\n\n{base64.b64encode(b'flag{base64_is_not_encryption}').decode()}", "It ends with letters and digits only. Which encoding looks like that?"),
+    ("Thirteen", "Crypto", 100, "easy", "flag{the_same_step_twice}",
+     f"Do it twice and you are back where you started.\n\n{shift('flag{the_same_step_twice}', 13)}", "Each letter moved the same distance"),
+    ("One byte key", "Crypto", 250, "medium", "flag{only_256_keys_to_try}",
+     "Every byte was combined with the same secret byte.\n\n" + bytes(b ^ 0x5A for b in b"flag{only_256_keys_to_try}").hex(), "You know the first four letters already"),
+    ("View source", "Web", 100, "easy", "flag{comments_are_public}",
+     "The developer left a note for a colleague in the page.\n\n<p>Coming soon</p>\n<!-- JTY2JTZDJTYxJTY3 then: {comments_are_public} -->", None),
+    ("None of your business", "Web", 300, "hard", "flag{alg_none_strikes_again}",
+     "This token was accepted without a signature. What does it say?\n\n"
+     + ".".join(base64.urlsafe_b64encode(p).decode().rstrip("=") for p in (b'{"alg":"none"}', b'{"user":"admin","note":"flag{alg_none_strikes_again}"}')) + ".", None),
+    ("Wrong extension", "Forensics", 75, "beginner", "flag{png}",
+     "A file called notes.txt starts with these bytes:\n\n89 50 4E 47 0D 0A 1A 0A\n\nThe flag is the real file type in small letters, inside flag{}.", None),
+    ("Quiet spaces", "Forensics", 200, "medium", "flag{hi}",
+     "0 is a dot and 1 is a dash of light. Read it eight at a time and put the word inside flag{}.\n\n.--.-... .--.-..-", "a is .--....-"),
+    ("Where is the lighthouse", "OSINT", 150, "easy", "flag{alexandria}",
+     "One of the seven wonders guided ships into a harbour for well over a thousand years. Name the city, in small letters, inside flag{}.", None),
+    ("Off by one", "Pwn", 350, "hard", "flag{16}",
+     "char buf[16];\nfor (int i = 0; i <= 16; i++) buf[i] = getchar();\n\nWhich index should never have been written? Put the number inside flag{}.", "Arrays start at 0"),
+    ("Tiny checker", "Reversing", 200, "medium", "flag{tiny}",
+     "def check(s):\n    return [ord(c) ^ 7 for c in s] == [115, 110, 105, 126]\n\nPut the input that passes inside flag{}.", "What undoes ^ 7?"),
 ]
-
-SAMPLE_CHALLENGES = [
-    ("Cookie Monster", "Web", "Find the hidden cookie in the HTTP response.", 100, "easy", "flag{cook13s_4r3_d3l1c10us}"),
-    ("Base64 Bonanza", "Crypto", "Decode the encoded message: `ZmxhZ3tiYXNlNjRfaXNfbm90X2VuY3J5cHRpb259`", 50, "beginner", "flag{base64_is_not_encryption}"),
-    ("Hidden in Plain Sight", "Steganography", "There's a flag hidden in the image. Can you find it?", 150, "medium", "flag{st3g4n0gr4phy_1s_fun}"),
-    ("Wireshark Warrior", "Forensics", "Analyze the provided PCAP file and extract the flag.", 200, "medium", "flag{pcap_4nalys1s_pr0}"),
-    ("Buffer Overflow 101", "Pwn", "Classic stack buffer overflow. Overflow the buffer to get the flag.", 300, "hard", "flag{smash_the_stack}"),
-    ("RSA Challenge", "Crypto", "Can you factor this RSA modulus and decrypt the message?", 350, "hard", "flag{rsa_f4ct0r1ng_master}"),
-    ("Google Dork", "OSINT", "Find information about the target company using only public sources.", 100, "easy", "flag{0s1nt_1s_p0w3rful}"),
-    ("JWT Jailbreak", "Web", "This web app uses JWTs for authentication. Find the vulnerability.", 250, "medium", "flag{jwt_n0n3_alg0r1thm}"),
-    ("Magic Bytes", "Forensics", "The file extension is wrong. Identify the real file type and extract the flag.", 75, "beginner", "flag{m4g1c_byt3s_r3v34l}"),
-    ("Reversing Rookie", "Reverse Engineering", "Reverse engineer this binary to find the correct input that prints the flag.", 200, "medium", "flag{r3v3rs3_3ng1n33r1ng_101}"),
-]
+TEAMS = ["Null Pointers", "Segfault Society", "Kernel Panic", "Stack Smashers", "Byte Me", "Packet Loss", "Salted Hash", "Off By One"]
 
 
-async def seed():
-    print("🌱 Seeding CTF Platform database (MongoDB)...")
+async def seed(running: bool, password: str) -> None:
     await init_db()
+    if await Event.find_one({"slug": "example-ctf"}):
+        sys.exit("The sample event is already there. Delete it, or use another MONGODB_DB_NAME.")
+    now, hashed = utcnow(), await hash_password(password)
 
-    # ── Roles ──────────────────────────────────────────────────────────
-    print("Creating roles...")
-    for name, desc in ROLES:
-        existing = await Role.find_one(Role.name == name)
-        if not existing:
-            role = Role(name=name, description=desc)
-            await role.insert()
+    async def account(name: str, *roles: str) -> User:
+        found = await User.find_one({"username": name})
+        if found:
+            await found.set({"hashed_password": hashed, "is_active": True})
+            return found
+        user = User(username=name, email=f"{name}@example.com", hashed_password=hashed, is_verified=True, roles=["participant", *roles])
+        await user.insert()
+        return user
 
-    # ── Users ──────────────────────────────────────────────────────────
-    print("Creating users...")
-    seed_users = [
-        ("superadmin@ctfplatform.dev", "superadmin", "Super Admin", "Admin@1234!", ["super_admin", "participant"]),
-        ("eventadmin@ctfplatform.dev", "eventadmin", "Event Admin", "Event@1234!", ["event_admin", "participant"]),
-        ("author@ctfplatform.dev", "challengeauthor", "Challenge Author", "Author@1234!", ["challenge_author", "participant"]),
-        ("moderator@ctfplatform.dev", "moderator", "Moderator", "Mod@12345!", ["moderator", "participant"]),
-        ("alice@example.com", "alice", "Alice", "Alice@1234!", ["participant"]),
-        ("bob@example.com", "bob", "Bob", "Bob@12345!", ["participant"]),
-    ]
+    staff = {name: await account(name, role) for name, role in STAFF}
+    begin = now - timedelta(hours=5) if running else now + timedelta(days=7)
+    event = Event(name="Example CTF", slug="example-ctf", created_by=staff["eventadmin"].id, team_size=4, status="registration_open",
+                  description="A practice event with ten challenges that can all be solved from their text. A good place to try your first flag.",
+                  rules="Do not share flags with other teams.\nDo not attack the platform itself.\nAsk an organiser when something looks broken.",
+                  start_date=begin, end_date=begin + timedelta(hours=24), registration_start=now - timedelta(days=7),
+                  registration_end=begin + timedelta(hours=24))
+    await event.insert()
+    categories = {}
+    for order, (name, color) in enumerate(CATEGORIES.items()):
+        categories[name] = Category(event_id=event.id, name=name, slug=name.lower(), color=color, order_index=order)
+        await categories[name].insert()
+    challenges = []
+    for name, category, points, difficulty, flag, text, hint in CHALLENGES:
+        c = Challenge(event_id=event.id, category_id=categories[category].id, author_id=staff["author"].id, name=name, slug=name.lower().replace(" ", "-"),
+                      description=text, points=points, current_points=points, difficulty=difficulty, status="published")
+        await c.insert()
+        await ChallengeFlag(challenge_id=c.id, flag_value=await hash_flag(flag, True), is_case_sensitive=True).insert()
+        if hint:
+            await ChallengeHint(challenge_id=c.id, content=hint, cost=points // 10).insert()
+        challenges.append(c)
+    await Announcement(event_id=event.id, created_by=staff["eventadmin"].id, title="Welcome", is_pinned=True,
+                       content="Flags look like flag{something}. Your team may have up to four players.").insert()
 
-    for email, username, display_name, password, roles in seed_users:
-        existing = await User.find_one(User.email == email)
-        if not existing:
-            user = User(
-                email=email,
-                username=username,
-                display_name=display_name,
-                hashed_password=hash_password(password),
-                is_active=True,
-                is_verified=True,
-                roles=roles,
-            )
-            await user.insert()
-            print(f"  Created user: {username} ({', '.join(roles)})")
-        else:
-            print(f"  User exists: {username}")
-
-    # ── Event ──────────────────────────────────────────────────────────
-    print("Creating sample CTF event...")
-    event_admin = await User.find_one(User.username == "eventadmin")
-    existing_event = await Event.find_one(Event.slug == "example-ctf-2026")
-
-    if not existing_event:
-        now = datetime.now(timezone.utc)
-        event = Event(
-            name="Example CTF 2026",
-            slug="example-ctf-2026",
-            description="A sample CTF event for development and testing. Contains 10 challenges across multiple categories.",
-            rules="1. No sharing flags.\n2. Be respectful.\n3. Have fun!",
-            start_date=now + timedelta(days=1),
-            end_date=now + timedelta(days=3),
-            registration_start=now - timedelta(hours=1),
-            registration_end=now + timedelta(days=1),
-            timezone="UTC",
-            status=EventStatus.REGISTRATION_OPEN,
-            visibility=EventVisibility.PUBLIC,
-            scoring_type=ScoringType.STATIC,
-            max_teams=50,
-            team_size=4,
-            created_by=event_admin.id if event_admin else None,
-        )
-        await event.insert()
-        print(f"  Created event: {event.name}")
-
-        # ── Categories ────────────────────────────────────────────────────
-        category_map = {}
-        cat_defs = [
-            ("Web", "#3B82F6", "globe"),
-            ("Crypto", "#8B5CF6", "lock"),
-            ("Forensics", "#10B981", "search"),
-            ("OSINT", "#F59E0B", "eye"),
-            ("Pwn", "#EF4444", "terminal"),
-            ("Reverse Engineering", "#6366F1", "code"),
-            ("Steganography", "#EC4899", "image"),
-        ]
-        for cat_name, color, icon in cat_defs:
-            cat = Category(
-                event_id=event.id,
-                name=cat_name,
-                slug=slugify(cat_name),
-                color=color,
-                icon=icon,
-            )
-            await cat.insert()
-            category_map[cat_name] = cat
-
-        # ── Challenges ────────────────────────────────────────────────────
-        author = await User.find_one(User.username == "challengeauthor")
-
-        for ch_name, cat_name, description, points, difficulty, flag_value in SAMPLE_CHALLENGES:
-            cat = category_map.get(cat_name)
-            ch = Challenge(
-                event_id=event.id,
-                category_id=cat.id if cat else None,
-                name=ch_name,
-                slug=slugify(ch_name),
-                description=description,
-                points=points,
-                current_points=points,
-                difficulty=Difficulty(difficulty),
-                author_id=author.id if author else None,
-                status=ChallengeStatus.PUBLISHED,
-            )
-            await ch.insert()
-
-            # Add flag (hashed)
-            flag = ChallengeFlag(
-                challenge_id=ch.id,
-                flag_type=FlagType.STATIC,
-                flag_value=hash_flag(flag_value),
-                is_case_sensitive=True,
-            )
-            await flag.insert()
-
-            # Add a hint
-            hint = ChallengeHint(
-                challenge_id=ch.id,
-                content=f"Think carefully about {cat_name.lower()} fundamentals.",
-                cost=25,
-                order_index=0,
-            )
-            await hint.insert()
-
-        print(f"  Created {len(SAMPLE_CHALLENGES)} challenges with flags and hints")
-    else:
-        print("  Event already exists, skipping")
-
+    if running:
+        rng = random.Random(4)
+        for number, team_name in enumerate(TEAMS):
+            players = [await account(f"player{number * 2 + i + 1}") for i in range(2)]
+            team = Team(event_id=event.id, name=team_name, slug=team_name.lower().replace(" ", "-"), owner_id=players[0].id)
+            await team.insert()
+            for i, p in enumerate(players):
+                await EventRegistration(event_id=event.id, user_id=p.id, status="approved").insert()
+                await TeamMember(event_id=event.id, team_id=team.id, user_id=p.id, role="member" if i else "owner").insert()
+            at = begin
+            for c in rng.sample(challenges, max(0, 8 - number)):
+                at += timedelta(minutes=rng.randint(8, 48))
+                if at > now:
+                    break
+                entry = Submission(challenge_id=c.id, event_id=event.id, user_id=players[0].id, team_id=team.id, result="correct", submitted_flag_preview="", created_at=at)
+                await entry.insert()
+                await Solve(challenge_id=c.id, event_id=event.id, team_id=team.id, user_id=players[0].id, submission_id=entry.id,
+                            points_awarded=c.points, solved_at=at).insert()
+        for c in challenges:
+            await scoring.refresh_challenge(event, c)
     await close_db()
-    print("\n✅ Seed complete!")
-    print("\n📋 Test Credentials:")
-    print("  superadmin@ctfplatform.dev / Admin@1234!")
-    print("  eventadmin@ctfplatform.dev / Event@1234!")
-    print("  author@ctfplatform.dev     / Author@1234!")
-    print("  moderator@ctfplatform.dev  / Mod@12345!")
-    print("  alice@example.com          / Alice@1234!")
-    print("  bob@example.com            / Bob@12345!")
-    print("\n🌐 API Docs: http://localhost:8000/api/docs")
-    print("🌐 Frontend: http://localhost:3000")
+    names = ", ".join(name for name, _ in STAFF) + (", player1 to player16" if running else "")
+    print(f"Ready. Accounts: {names}\nPassword for all of them: {password}")
 
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--running", action="store_true")
+    parser.add_argument("--password", default="Demo-1" + secrets.token_urlsafe(6))
+    options = parser.parse_args()
+    if settings.is_production:
+        sys.exit("This would add sample accounts to the real site, so it does not run when APP_ENV=production.")
+    asyncio.run(seed(options.running, options.password))

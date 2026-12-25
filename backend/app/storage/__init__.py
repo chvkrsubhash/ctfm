@@ -1,1 +1,0 @@
-"""CTF Platform — Storage package."""

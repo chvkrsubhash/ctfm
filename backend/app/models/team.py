@@ -2,6 +2,7 @@
 CTF Platform — Beanie Models: Team, TeamMember, TeamInvitation
 """
 import enum
+import secrets
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -35,6 +36,7 @@ class Team(Document):
     is_disqualified: bool = False
     disqualification_reason: Optional[str] = None
     country: Optional[str] = None
+    join_code: str = Field(default_factory=lambda: secrets.token_urlsafe(9))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     class Settings:
@@ -46,6 +48,7 @@ class Team(Document):
 
 class TeamMember(Document):
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
+    event_id: Optional[uuid.UUID] = None      # filled in for old rows at start-up
     team_id: uuid.UUID
     user_id: uuid.UUID
     role: TeamMemberRole = TeamMemberRole.MEMBER

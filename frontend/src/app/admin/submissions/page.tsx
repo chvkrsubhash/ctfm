@@ -1,104 +1,22 @@
-'use client';
+"use client";
+import { useState } from "react";
+import { Load, Pager, Tag } from "@/components/ui";
+import { useApi, useTitle } from "@/lib/hooks";
+import { atTime, word } from "@/lib/text";
+import type { Page } from "@/lib/types";
 
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { adminService } from '@/services/api.service';
-import { formatDate } from '@/lib/api';
+type Item = { id: string; challenge: string | null; team: string | null; user: string | null; text: string | null; result: string; ip_address: string | null; created_at: string };
 
-interface SubmissionItem {
-  id: string;
-  challenge_name?: string;
-  team_name?: string;
-  user_name?: string;
-  is_correct: boolean;
-  points_awarded: number;
-  created_at: string;
-  ip_address?: string;
-}
-
-export default function AdminSubmissionsPage() {
-  const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    adminService.getSubmissions()
-      .then((res) => {
-        const items = res?.items || (Array.isArray(res) ? res : []);
-        setSubmissions(items);
-      })
-      .catch((err) => setError(err?.message || 'Failed to load submissions'))
-      .finally(() => setLoading(false));
-  }, []);
-
-  return (
-    <div style={{ maxWidth: '1280px', margin: '0 auto', padding: 'var(--space-8)' }}>
-      <div className="page-header">
-        <div>
-          <div style={{ marginBottom: 'var(--space-2)' }}>
-            <Link href="/dashboard" style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem' }}>
-              ← Dashboard
-            </Link>
-          </div>
-          <h1 className="page-header__title">Review Submissions</h1>
-          <p className="page-header__subtitle">Real-time log of participant flag submissions across all events</p>
-        </div>
-      </div>
-
-      {error && <div className="alert alert--error" style={{ marginBottom: 'var(--space-6)' }}>{error}</div>}
-
-      {loading ? (
-        <div className="loading-screen">
-          <div className="spinner" />
-          <p className="text-muted">Loading submissions...</p>
-        </div>
-      ) : submissions.length === 0 ? (
-        <div className="empty-state card">
-          <div className="empty-state__title">No submissions yet</div>
-          <p>Submissions will appear here in real-time as participants solve challenges.</p>
-        </div>
-      ) : (
-        <div className="card" style={{ overflowX: 'auto', padding: 0 }}>
-          <table className="leaderboard-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Challenge</th>
-                <th>Participant / Team</th>
-                <th>Result</th>
-                <th>Points</th>
-                <th>IP</th>
-              </tr>
-            </thead>
-            <tbody>
-              {submissions.map((s) => (
-                <tr key={s.id}>
-                  <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
-                    {formatDate(s.created_at)}
-                  </td>
-                  <td style={{ fontWeight: '600' }}>
-                    {s.challenge_name || s.id.slice(0, 8)}
-                  </td>
-                  <td style={{ fontSize: '0.875rem' }}>
-                    {s.team_name || s.user_name || 'Participant'}
-                  </td>
-                  <td>
-                    <span className={`badge ${s.is_correct ? 'diff-easy' : 'diff-hard'}`}>
-                      {s.is_correct ? 'CORRECT' : 'INCORRECT'}
-                    </span>
-                  </td>
-                  <td style={{ fontWeight: '700', color: s.is_correct ? 'var(--color-success)' : 'var(--color-text-muted)' }}>
-                    +{s.points_awarded || 0}
-                  </td>
-                  <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-                    {s.ip_address || '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
+export default function Submissions() {
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState("");
+  const list = useApi<Page<Item>>(`/admin/submissions?page=${page}${result && `&result=${result}`}`, 20);
+  useTitle("Submissions");
+  return <>
+    <div className="row apart"><h1>Submissions</h1><label><span className="vh">Show</span><select value={result} onChange={(e) => { setResult(e.target.value); setPage(1); }}><option value="">All results</option>{["correct", "incorrect", "rate_limited"].map((r) => <option key={r} value={r}>{word(r)}</option>)}</select></label></div>
+    <Load from={list}>{(d) => d.items.length === 0 ? <div className="empty"><p>Nothing here yet.</p></div> : <div className="stack">
+      <div className="scroll"><table><thead><tr><th>Result</th><th>Challenge</th><th>Player and team</th><th>What they sent</th><th className="hide-small">Address</th><th className="hide-small">When</th></tr></thead><tbody>
+        {d.items.map((s) => <tr key={s.id}><td><Tag of={s.result} /></td><td>{s.challenge ?? "Deleted"}</td><td>{s.user ?? "Deleted"}<span className="soft small" style={{ display: "block" }}>{s.team}</span></td><td>{s.text ? <code>{s.text}</code> : <span className="soft">Not kept</span>}</td><td className="hide-small soft small">{s.ip_address}</td><td className="hide-small soft small">{atTime(s.created_at)}</td></tr>)}
+      </tbody></table></div><Pager page={d.page} pages={d.pages} go={setPage} /></div>}</Load>
+  </>;
 }

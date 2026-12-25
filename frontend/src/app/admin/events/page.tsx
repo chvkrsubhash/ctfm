@@ -1,101 +1,42 @@
-'use client';
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { Dialog, Field, Load, Message, Tag, values } from "@/components/ui";
+import { api } from "@/lib/api";
+import { useAction, useApi, useTitle } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
+import { atTime } from "@/lib/text";
+import type { EventFull, EventSummary, Page } from "@/lib/types";
 
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { eventService } from '@/services/api.service';
-import type { Event } from '@/types';
-import { formatDate } from '@/lib/api';
+export default function AdminEvents() {
+  const { can } = useSession();
+  const events = useApi<Page<EventSummary>>("/events?everything=true&per_page=100");
+  const [making, setMaking] = useState(false);
+  useTitle("Events");
+  return <>
+    <div className="row apart"><h1>Events</h1>{can("event_admin") && <button className="btn" onClick={() => setMaking(true)}>New event</button>}</div>
+    <Load from={events}>{(d) => d.items.length === 0 ? <div className="empty"><p>No events yet. A new event stays a draft until you open it.</p></div> : (
+      <div className="scroll"><table>
+        <thead><tr><th>Event</th><th>State</th><th className="hide-small">Starts</th></tr></thead>
+        <tbody>{d.items.map((e) => <tr key={e.id}><td><Link href={`/admin/events/${e.slug}`}><strong className="break">{e.name}</strong></Link></td><td><Tag of={e.phase} /></td><td className="hide-small soft">{e.start_date ? atTime(e.start_date) : "Not set"}</td></tr>)}</tbody>
+      </table></div>
+    )}</Load>
+    {making && <NewEvent onClose={() => setMaking(false)} />}
+  </>;
+}
 
-export default function AdminEventsPage() {
-  const [events, setEvents] = useState<Event[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    eventService.list(1, 50)
-      .then((res) => setEvents(res.items))
-      .catch((err) => setError(err?.message || 'Failed to load events'))
-      .finally(() => setLoading(false));
-  }, []);
-
+function NewEvent({ onClose }: { onClose: () => void }) {
+  const { busy, error, run } = useAction();
+  const router = useRouter();
   return (
-    <div style={{ maxWidth: '1280px', margin: '0 auto', padding: 'var(--space-8)' }}>
-      <div className="page-header">
-        <div>
-          <div style={{ marginBottom: 'var(--space-2)' }}>
-            <Link href="/dashboard" style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem' }}>
-              ← Dashboard
-            </Link>
-          </div>
-          <h1 className="page-header__title">Manage Events</h1>
-          <p className="page-header__subtitle">Create, monitor, and configure CTF competitions</p>
-        </div>
-        <Link href="/admin/events/create" className="btn btn--primary">
-          + Create Event
-        </Link>
-      </div>
-
-      {error && <div className="alert alert--error" style={{ marginBottom: 'var(--space-6)' }}>{error}</div>}
-
-      {loading ? (
-        <div className="loading-screen">
-          <div className="spinner" />
-          <p className="text-muted">Loading events...</p>
-        </div>
-      ) : events.length === 0 ? (
-        <div className="empty-state card">
-          <div className="empty-state__title">No events found</div>
-          <p>Get started by creating your first CTF competition.</p>
-          <Link href="/admin/events/create" className="btn btn--primary" style={{ marginTop: 'var(--space-4)' }}>
-            Create First Event
-          </Link>
-        </div>
-      ) : (
-        <div className="card" style={{ overflowX: 'auto', padding: 0 }}>
-          <table className="leaderboard-table">
-            <thead>
-              <tr>
-                <th>Event</th>
-                <th>Status</th>
-                <th>Schedule</th>
-                <th>Teams</th>
-                <th>Scoring</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.map((ev) => (
-                <tr key={ev.id}>
-                  <td>
-                    <div style={{ fontWeight: '700', color: 'var(--color-text-primary)' }}>{ev.name}</div>
-                    <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>/{ev.slug}</div>
-                  </td>
-                  <td>
-                    <span className={`badge ${ev.status === 'live' ? 'status-live' : 'badge--gray'}`}>
-                      {ev.status.toUpperCase()}
-                    </span>
-                  </td>
-                  <td style={{ fontSize: '0.875rem' }}>
-                    <div>{formatDate(ev.start_date)}</div>
-                    <div style={{ color: 'var(--color-text-muted)' }}>to {formatDate(ev.end_date)}</div>
-                  </td>
-                  <td style={{ fontSize: '0.875rem' }}>
-                    {ev.max_teams ? `Max ${ev.max_teams} (${ev.team_size}/team)` : 'Unlimited'}
-                  </td>
-                  <td>
-                    <span className="badge badge--purple">{ev.scoring_type}</span>
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <Link href={`/events/${ev.slug}`} className="btn btn--secondary btn--sm">
-                      View Event →
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+    <Dialog title="New event" onClose={onClose}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); const f = values(e.currentTarget); run(async () => { const made = await api<EventFull>("/events", { body: { name: f.name, team_size: Number(f.team_size) } }); router.push(`/admin/events/${made.slug}`); }); }}>
+        <Field label="Name"><input name="name" required minLength={3} maxLength={120} autoFocus /></Field>
+        <Field label="Players in a team" note="1 means everyone plays alone"><input name="team_size" type="number" min={1} max={20} defaultValue={4} required /></Field>
+        <Message kind="bad">{error}</Message>
+        <div><button className="btn" disabled={busy}>Create the draft</button></div>
+      </form>
+    </Dialog>
   );
 }
